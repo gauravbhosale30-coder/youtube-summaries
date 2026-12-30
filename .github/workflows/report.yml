@@ -1,0 +1,75 @@
+name: US market close report
+
+# GitHub starts timers late (5-6 hours in Dec 2026, 1-2 before that), so early timers fire hourly from 15:43 UTC.
+# Each stops within seconds if the session is already reported, and leaves the show to the next one if it is still live.
+# Amit's closing show ends about 3:10-4:10 AM IST (Tuesday's about 5:10-5:40 AM IST the next morning).
+on:
+  schedule:
+    - cron: "43 15-23 * * 1-5"   # early timers
+    - cron: "37 1 * * *"         # final try every day (also SOIC's weekend videos); says so if there was no closing show
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "first: report only if the show is over. last: wait for it, send what there is"
+        type: choice
+        options: [last, first]
+        default: last
+
+permissions:
+  contents: read   # this repo only holds code; reports go to the private data repo
+
+concurrency:
+  group: market-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      DATA_DIR: store/youtube
+      SLOT: ${{ inputs.slot || (github.event.schedule == '37 1 * * *' && 'last') || 'first' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}   # newest commit, not the one the timer was queued on
+
+      - uses: actions/checkout@v4   # private data repo: reports, notes and progress live there, never here
+        with:
+          repository: gauravbhosale30-coder/market-tracker
+          token: ${{ secrets.DATA_REPO_TOKEN }}   # fine-grained, Contents read and write on market-tracker only
+          path: store
+          sparse-checkout: youtube
+
+      - id: due
+        run: |
+          mkdir -p "$DATA_DIR"; r=$(python3 due.py "$SLOT"); echo "$r"
+          case "$r" in skip*) ;; *) echo "run=true" >> "$GITHUB_OUTPUT";; esac
+
+      - uses: actions/setup-python@v5
+        if: steps.due.outputs.run
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        if: steps.due.outputs.run
+        run: pip install -U yt-dlp requests markdown
+
+      - name: Build and email report
+        if: steps.due.outputs.run
+        run: python test_report.py && python -u report.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+
+      - name: Save progress and reports to the data repo
+        if: always() && steps.due.outputs.run
+        working-directory: store
+        run: |
+          git config user.name "report-bot"
+          git config user.email "report-bot@users.noreply.github.com"
+          git add -A youtube
+          git diff --cached --quiet && exit 0
+          git commit -q -m "youtube reports $(date -u +%F_%H%M)"
+          for i in 1 2 3 4; do git pull -q --rebase && git push -q && exit 0; sleep $((i * 10)); done; exit 1

@@ -1,0 +1,53 @@
+name: Substack reader
+
+# Reads Substack posts from Gmail (label "Substack") and saves summaries to the private data repo.
+# Manual runs only until the nightly timer is switched on.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read   # this repo only holds code; summaries go to the private data repo
+
+concurrency:
+  group: substack
+  cancel-in-progress: false
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATA_DIR: store/data/substack
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4   # private data repo: summaries and seen ids live there, never here
+        with:
+          repository: gauravbhosale30-coder/market-tracker
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: store
+          sparse-checkout: data/substack
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -q requests markdown
+
+      - name: Read and summarise new posts
+        run: python -u substack.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+
+      - name: Save to the data repo
+        if: always()
+        working-directory: store
+        run: |
+          git config user.name "substack-reader"
+          git config user.email "substack-reader@users.noreply.github.com"
+          git add -A data/substack
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Substack $(TZ=Asia/Kolkata date +%F) [skip ci]"
+          for i in 1 2 3 4; do git pull -q --rebase && git push -q && exit 0; sleep $((i * 10)); done; exit 1

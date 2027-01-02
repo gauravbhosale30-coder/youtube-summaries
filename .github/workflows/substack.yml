@@ -1,8 +1,9 @@
 name: Substack reader
 
 # Reads Substack posts from Gmail (label "Substack") and saves summaries to the private data repo.
-# Manual runs only until the nightly timer is switched on.
 on:
+  schedule:
+    - cron: "7 1 * * *"   # 6:37 AM IST every day (GitHub often starts timers late)
   workflow_dispatch:
 
 permissions:
